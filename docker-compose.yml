@@ -1,22 +1,46 @@
 services:
 
+  kubix-postgres:
+    image: postgres:16-alpine
+    container_name: kubix-postgres
+    restart: unless-stopped
+    command: postgres -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all -c pg_stat_statements.max=10000
+    environment:
+      POSTGRES_DB: ${DB_NAME:-kubixdb}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-secret}
+    volumes:
+      - kubix-postgres-data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-kubixdb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kubix
+
   kubix-schema:
-    image: ghcr.io/kubixhq/kubix-schema:latest
+    build:
+      context: ../kubix-schema
     container_name: kubix-schema
     restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
-      DB_HOST: ${DB_HOST}
+      DB_HOST: kubix-postgres
       DB_PORT: ${DB_PORT:-5432}
-      DB_NAME: ${DB_NAME}
-      DB_USER: ${DB_USER}
-      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-kubixdb}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-secret}
       DB_SSL_MODE: ${DB_SSL_MODE:-disable}
       MIGRATION_TOOL: ${MIGRATION_TOOL:-auto}
       SERVER_PORT: 8080
+    depends_on:
+      kubix-postgres:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/api/health"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -24,23 +48,27 @@ services:
       - kubix
 
   kubix-catalog:
-    image: ghcr.io/kubixhq/kubix-catalog:latest
+    build:
+      context: ../kubix-catalog
     container_name: kubix-catalog
     restart: unless-stopped
     ports:
       - "8082:8082"
     environment:
-      DB_HOST: ${DB_HOST}
+      DB_HOST: kubix-postgres
       DB_PORT: ${DB_PORT:-5432}
-      DB_NAME: ${DB_NAME}
-      DB_USER: ${DB_USER}
-      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-kubixdb}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-secret}
       DB_SSL_MODE: ${DB_SSL_MODE:-disable}
       SERVER_PORT: 8082
       SPEC_FETCH_TIMEOUT_SEC: ${SPEC_FETCH_TIMEOUT_SEC:-10}
       MAX_SPEC_SIZE_MB: ${MAX_SPEC_SIZE_MB:-10}
+    depends_on:
+      kubix-postgres:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8082/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/api/health"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -48,22 +76,52 @@ services:
       - kubix
 
   kubix-dbperf:
-    image: ghcr.io/kubixhq/kubix-dbperf:latest
+    build:
+      context: ../kubix-dbperf
     container_name: kubix-dbperf
     restart: unless-stopped
     ports:
       - "8081:8081"
     environment:
-      DB_HOST: ${DB_HOST}
+      DB_HOST: kubix-postgres
       DB_PORT: ${DB_PORT:-5432}
-      DB_NAME: ${DB_NAME}
-      DB_USER: ${DB_USER}
-      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-kubixdb}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-secret}
       DB_SSL_MODE: ${DB_SSL_MODE:-disable}
       SERVER_PORT: 8081
       SLOW_QUERY_THRESHOLD_MS: ${SLOW_QUERY_THRESHOLD_MS:-100}
+    depends_on:
+      kubix-postgres:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8081/health"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kubix
+
+  kubix-migration-tool:
+    build:
+      context: ../kubix-migration-tool
+    container_name: kubix-migration-tool
+    restart: unless-stopped
+    ports:
+      - "8083:8083"
+    environment:
+      DB_HOST: kubix-postgres
+      DB_PORT: ${DB_PORT:-5432}
+      DB_NAME: ${DB_NAME:-kubixdb}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-secret}
+      DB_SSL_MODE: ${DB_SSL_MODE:-disable}
+      SERVER_PORT: 8083
+    depends_on:
+      kubix-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8083/api/health"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -71,15 +129,12 @@ services:
       - kubix
 
   kubix-dashboard:
-    image: ghcr.io/kubixhq/kubix-dashboard:latest
+    build:
+      context: ../kubix-dashboard
     container_name: kubix-dashboard
     restart: unless-stopped
     ports:
       - "3000:3000"
-    environment:
-      VITE_SCHEMA_API_URL: http://kubix-schema:8080
-      VITE_CATALOG_API_URL: http://kubix-catalog:8082
-      VITE_DBPERF_API_URL: http://kubix-dbperf:8081
     depends_on:
       kubix-schema:
         condition: service_healthy
@@ -87,9 +142,14 @@ services:
         condition: service_healthy
       kubix-dbperf:
         condition: service_healthy
+      kubix-migration-tool:
+        condition: service_healthy
     networks:
       - kubix
 
 networks:
   kubix:
     driver: bridge
+
+volumes:
+  kubix-postgres-data:
